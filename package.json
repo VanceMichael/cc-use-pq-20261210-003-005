@@ -5,9 +5,10 @@
   "type": "module",
   "engines": {"node": ">=22.15 <23"},
   "scripts": {
-    "build": "node node_modules/typescript/bin/tsc -p tsconfig.json",
     "test": "npm run build && node --test dist/tests/*.test.js",
+    "build": "node node_modules/typescript/bin/tsc -p tsconfig.json",
     "acceptance": "npm run build && node dist/examples/acceptance.js",
+    "acceptance:slim": "npm run build && node dist/examples/slim-acceptance.js",
     "counter": "node dist/src/main.js"
   },
   "devDependencies": {"@types/node": "22.15.3", "typescript": "5.8.3"}

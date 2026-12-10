@@ -13,7 +13,7 @@ interface Request {
   policy: Policy;
 }
 
-interface Collection {
+export interface Collection {
   item: string;
   minute: number;
   pickup: string;

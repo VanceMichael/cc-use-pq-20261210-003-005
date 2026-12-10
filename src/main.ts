@@ -5,6 +5,14 @@ import { compareCounts, holdingReview } from './service/holds.js';
 import { compareDiscovery, movementLedger } from './service/ledger.js';
 import { boundedInput, jsonInput, writeOutput } from './storage/files.js';
 import { openWitness, sealWitness } from './storage/witness.js';
+import {
+  MAX_ANCHOR_BYTES,
+  MAX_SLIM_BYTES,
+  openAnchor,
+  openSlimWitness,
+  sealAnchor,
+  sealSlimWitness,
+} from './storage/slim.js';
 import { identifier, integer, requireWire, WireFault } from './wire/bytes.js';
 import { MAX_MINUTE } from './wire/event.js';
 import { inspectRegister, MAX_REGISTER_BYTES, packRegister } from './wire/register.js';
@@ -17,7 +25,10 @@ const usage = [
   'holding MINUTE POLICY COUNTER PACKET…',
   'counts EARLIER LATER POLICY COUNTER PACKET…',
   'witness MINUTE POLICY ITEM OUTPUT PACKET…',
-  'verify WITNESS',
+  'verify WITNESS [ANCHOR]',
+  'anchor MINUTE POLICY ITEM ANCHOR_OUTPUT PACKET…',
+  'slim MINUTE POLICY ITEM ANCHOR INPUT OUTPUT PACKET…',
+  'verify-slim SLIM ANCHOR',
   'movements FROM THROUGH POLICY COUNTER PACKET…',
   'discovery MINUTE POLICY ITEM PACKET…',
 ];
@@ -61,8 +72,49 @@ export async function execute(command: string | undefined, args: string[]): Prom
     return inspectRegister(await boundedInput(args[0]!, MAX_REGISTER_BYTES));
   }
   if (command === 'verify') {
-    fields(args, 1, usage[7]!);
-    return openWitness(await boundedInput(args[0]!, MAX_INTAKE_BYTES + 2200));
+    requireWire(args.length >= 1 && args.length <= 2, 'schema', usage[7]!);
+    const raw = await boundedInput(args[0]!, MAX_SLIM_BYTES);
+    if (raw.subarray(0, 5).toString('ascii') === 'SLIM1') {
+      requireWire(args[1], 'schema', 'SLIM1 credential requires the pre-confirmed anchor path');
+      const anchor = await boundedInput(args[1]!, MAX_ANCHOR_BYTES);
+      return openSlimWitness(raw, anchor);
+    }
+    return openWitness(raw);
+  }
+  if (command === 'verify-slim' || command === 'verify-slim-witness' || command === 'slim-verify') {
+    fields(args, 2, usage[10]!);
+    const slim = await boundedInput(args[0]!, MAX_SLIM_BYTES);
+    const anchor = await boundedInput(args[1]!, MAX_ANCHOR_BYTES);
+    return openSlimWitness(slim, anchor);
+  }
+  if (command === 'anchor' || command === 'seal-anchor' || command === 'manifest') {
+    requireWire(args.length >= 4, 'schema', usage[8]!);
+    const minute = parseMinute(args[0]);
+    const policy = policyOf(await jsonInput(args[1]!, 4096));
+    const item = identifier(args[2]!, 'item');
+    const output = args[3]!;
+    const packets = await inputs(args.slice(4));
+    const anchor = sealAnchor(packets, { item, minute, policy });
+    const document = openAnchor(anchor);
+    await writeOutput(output, anchor);
+    return { ...document, bytes: anchor.length };
+  }
+  if (command === 'slim' || command === 'slim-witness') {
+    requireWire(args.length >= 5, 'schema', usage[9]!);
+    const minute = parseMinute(args[0]);
+    const policy = policyOf(await jsonInput(args[1]!, 4096));
+    const item = identifier(args[2]!, 'item');
+    const anchorPath = args[3]!;
+    const output = args[4]!;
+    requireWire(output, 'schema', 'slim output path is required');
+    const packets = await inputs(args.slice(5));
+    const anchorRaw = anchorPath === 'auto'
+      ? sealAnchor(packets, { item, minute, policy })
+      : await boundedInput(anchorPath, MAX_ANCHOR_BYTES);
+    const slim = sealSlimWitness(packets, { item, minute, policy }, anchorRaw);
+    const result = openSlimWitness(slim, anchorRaw);
+    await writeOutput(output, slim);
+    return result;
   }
   requireWire(['desk', 'match', 'holding', 'counts', 'witness', 'movements', 'discovery'].includes(command), 'schema', 'unknown command');
   const minute = parseMinute(args[0]);

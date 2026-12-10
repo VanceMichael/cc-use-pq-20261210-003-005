@@ -4,9 +4,9 @@
 
 ## 运行
 
-使用 Node.js 22.15 至 22.x。安装锁文件中的依赖后，运行 `npm test`、`npm run build`、`npm run acceptance`。使用 `npm run counter -- --help` 查看命令。命令输出 JSON，业务或输入错误返回非零退出码。
+使用 Node.js 22.15 至 22.x。安装锁文件中的依赖后，运行 `npm test`、`npm run build`、`npm run acceptance`、`npm run acceptance:slim`。使用 `npm run counter -- --help` 查看命令。命令输出 JSON，业务或输入错误返回非零退出码。
 
-`pack COUNTER PACKET EVENTS_JSON OUTPUT` 将 JSON 事件列表写成封签册。`inspect PACKET` 显示采用的目录、每项记录的位置及检测结果。分别用 `desk`、`match`、`holding` 和 `movements` 按分钟核对状态、请求、待取物品和交接。用 `counts` 对比窗口内的盘点状态，或用 `discovery` 查看一件物品从何处拾获、在哪一刻被报告缺失。`witness` 接收已有签收的原件，`verify` 读取该证明并离线复算。`examples/acceptance.ts` 给出可运行的交接示例。
+`pack COUNTER PACKET EVENTS_JSON OUTPUT` 将 JSON 事件列表写成封签册。`inspect PACKET` 显示采用的目录、每项记录的位置及检测结果。分别用 `desk`、`match`、`holding` 和 `movements` 按分钟核对状态、请求、待取物品和交接。用 `counts` 对比窗口内的盘点状态，或用 `discovery` 查看一件物品从何处拾获、在哪一刻被报告缺失。`witness` 接收已有签收的原件，`verify` 读取该证明并离线复算。`anchor` 生成馆方经原有交接渠道事先确认的封签册身份与候选范围文件（ANCH1）；`slim` 以该锚点为准生成只含相关原始记录的精简凭据（SLIM1）；`verify-slim SLIM ANCHOR`（或 `verify SLIM ANCHOR`）离线复核精简凭据。`examples/acceptance.ts` 给出可运行的完整交接示例，`examples/slim-acceptance.ts` 给出含三十件无关物品的精简凭据字节对比与失败矩阵。
 
 ## 记录规则
 
@@ -17,3 +17,15 @@
 封签册开头记录柜台与册号。目录记录每项原件的位置、长度和摘要，目录本身也有摘要。整个目录无效时拒绝该册。目录可信且全部册体齐全时，单项记录损坏只影响对应记录。相同原件的重送可识别，重用册号或事件号但内容不同会产生拒收原因。同一物品同一分钟若出现多个不同事件，也会产生明确的顺序冲突。字节预算、记录条数和字段长度受限。摘要用于离线一致性校验，接收端另行核对来源。
 
 签收证明封存复算时的策略、截止分钟、原始来件和结果。核验先检查包及原件的完整性，再用同一批原件重放并逐项比较结果。签收证明只引用演习登记数据，不含个人身份资料。
+
+## 精简签收凭据（SLIM1 + ANCH1）
+
+临时借阅柜台只需要证明某一件目标物品可以签收，但一个封签册可能夹着整班次其他物品的描述与盘点。原有 `witness` 产出的 WIT1 完整凭据把全部原始封签册逐字节封存，体积随无关物品线性增长，也会把无关描述带给接收方。新增的精简流程把“身份与候选范围的事先确认”和“可独立重放的相关原始记录”分开：
+
+1. **馆方锚点（ANCH1，经原有交接渠道另行确认）**：`anchor MINUTE POLICY ITEM ANCHOR_OUTPUT PACKET…` 用完整来件重放签收，定位目标的签收事件，按签收当刻的有序前缀复算候选范围（与签收记录内嵌的匹配摘要同一结果）。锚点记录当天每个完整封签册的 `counter/packet`、整册 SHA-256（`packetDigest`）、目录摘要、记录条数与正文长度，并封存该次领取的候选范围：请求、签收分钟、`ready/ambiguous/…` 结果、匹配摘要 `proof`，以及全部候选行（物品、所在柜台、匹配特征数、是否合格、`none/in-transit/not-sealed/absence` 挂起原因）。锚点自带外层 SHA-256，且不含任何无关物品的描述或盘点内容。
+2. **精简凭据（SLIM1，传给接收方）**：`slim MINUTE POLICY ITEM ANCHOR INPUT OUTPUT PACKET…`（锚点路径填 `auto` 时由来件即时生成等价锚点）。凭据只携带：目标声明与策略、请求单与签收记录原文、候选行与范围摘要、所绑定锚点内容的摘要；每个来源册携带**完整目录表**（每项仅为偏移、长度、记录摘要，不含描述）以及被选中的原始记录切片——请求单、目标物品的完整保管链（拾获/封签/发运/接收/盘点/签收），以及候选范围内**每一件**特征相近物品的全部已采纳记录。三十件无关物品的事件正文、特征描述与盘点明细一律不进入凭据。
+3. **接收方复核**：`verify-slim SLIM ANCHOR` 或 `verify SLIM ANCHOR` 离线执行：外层校验和 → 用目录表重拼册头并核对目录摘要 → 逐条核对记录长度/摘要/边界/签发柜台 → 从重拼出的原始记录重放，复算候选范围并与签收记录内嵌的 `report`、凭据声明、锚点范围三方比对 → 重放含签收事件的完整流程，确认目标在复核分钟确为 `collected` 且签收未被拒收 → 用锚点核对每个来源册的整册身份与目录绑定、锚点摘要绑定。输出 JSON 含 `verified`、`anchored`、目标签收依据、完整候选列表和每条原始记录的来源位置。
+
+以下任一情况都以 `WireFault`（CLI 为非零退出码 + `{reason,message,offset}`）明确验证失败：缺少能改变领取判断的候选材料（重放候选集合或范围摘要对不上）、候选行与锚点不一致、记录字节/目录摘要/边界被改动、记录被挪到别的封签册或来源柜台不符、来源册摘要与事先确认的锚点不符、锚点本身被篡改或校验和错误、凭据截断或尾部多余字节。
+
+体积与隐私由 `npm run acceptance:slim` 固定演示：同一签收场景加入三十件带独立描述的无关来件和三件分别处于“特征不足/盘点缺席/在途”的相近候选，脚本断言 SLIM 实际字节数小于 WIT1 完整凭据（演习数据中约 3.2 KB 对 6.0 KB），扫描确认无关物品编号、特征标记均不出现在 SLIM 中，并逐项打印七种篡改/缺料的失败原因。`tests/slim.test.ts` 覆盖 API、CLI、字节对比、隐私扫描与全部失败矩阵；原有 `witness`/`verify` 的 WIT1 格式与既有 36 项测试保持不变。模块入口为 `src/storage/slim.ts`（`sealAnchor/openAnchor`、`sealSlimWitness/openSlimWitness`、`parseSlim/encodeSlim`），可在其他工具中直接复用。
